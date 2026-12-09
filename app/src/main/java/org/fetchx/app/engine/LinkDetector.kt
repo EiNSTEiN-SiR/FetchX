@@ -45,6 +45,15 @@ object LinkDetector {
         LinkKind.INVALID -> Engine.ARIA2
     }
 
+    /** True for a pure YouTube playlist link (youtube.com/playlist?list=...), which opens in playlist mode automatically. */
+    fun isPurePlaylist(url: String): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host != "youtube.com" && !host.endsWith(".youtube.com")) return false
+        if (uri.isOpaque) return false
+        return uri.path?.trimEnd('/') == "/playlist" && !uri.getQueryParameter("list").isNullOrBlank()
+    }
+
     fun fileNameFromUrl(url: String): String {
         if (url.startsWith("magnet:", ignoreCase = true)) {
             // magnet: URIs are opaque, so Uri.getQueryParameter() throws; read the display name by hand.

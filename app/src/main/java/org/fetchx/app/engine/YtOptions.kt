@@ -30,6 +30,9 @@ enum class AudioFormatPref(val label: String, val value: String) {
     OPUS("Opus", "opus"),
 }
 
+/** Resolutions offered in playlist mode, where the formats of each video are not known up front. */
+val PLAYLIST_HEIGHTS = listOf(2160, 1440, 1080, 720, 480, 360, 240, 144)
+
 /** Audio bitrates in kbps offered for converted audio; 0 means best quality. */
 val AUDIO_QUALITIES = listOf(0, 320, 256, 192, 128, 96, 64)
 

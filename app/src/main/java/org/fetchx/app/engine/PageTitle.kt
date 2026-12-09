@@ -35,6 +35,26 @@ object PageTitle {
         }.getOrNull()
     }
 
+    /**
+     * Fast title for the add sheet, shown while yt-dlp is still extracting formats.
+     * YouTube uses oEmbed (a tiny JSON reply), everything else reads the page head.
+     */
+    suspend fun quick(url: String, userAgent: String?): String? = withContext(Dispatchers.IO) {
+        val host = runCatching { android.net.Uri.parse(url).host?.lowercase() }.getOrNull().orEmpty()
+        val yt = host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+        if (yt) {
+            val api = "https://www.youtube.com/oembed?format=json&url=" + java.net.URLEncoder.encode(url, "UTF-8")
+            val t = runCatching {
+                client.newCall(Request.Builder().url(api).build()).execute().use { r ->
+                    if (!r.isSuccessful) null
+                    else org.json.JSONObject(r.body?.string().orEmpty()).optString("title").ifBlank { null }
+                }
+            }.getOrNull()
+            if (t != null) return@withContext t
+        }
+        fetch(url, userAgent, null)
+    }
+
     fun parse(html: String): String? {
         val raw = ogA.find(html)?.groupValues?.get(1)
             ?: ogB.find(html)?.groupValues?.get(1)

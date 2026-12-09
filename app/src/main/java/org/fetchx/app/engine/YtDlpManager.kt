@@ -47,6 +47,21 @@ data class ProbeResult(
     val audioFormats: List<FormatInfo>,
 )
 
+data class PlaylistEntry(
+    val id: String,
+    val title: String,
+    val url: String,
+    val durationSec: Long,
+    /** False for private or deleted videos, which yt-dlp lists as "[Private video]" and similar. */
+    val available: Boolean,
+)
+
+data class PlaylistInfo(
+    val title: String,
+    val uploader: String?,
+    val entries: List<PlaylistEntry>,
+)
+
 data class YtProgress(
     val percent: Float,
     val totalBytes: Long,
@@ -156,12 +171,68 @@ class YtDlpManager(private val context: Context) {
         req.addOption("-J")
         req.addOption("--no-playlist")
         req.addOption("--no-warnings")
-        req.addOption("--socket-timeout", "20")
+        // Speed: only metadata is needed here, so skip comments and translated subtitle lists.
+        req.addOption("--skip-download")
+        req.addOption("--no-write-comments")
+        req.addOption("--extractor-args", "youtube:skip=translated_subs")
+        req.addOption("--extractor-retries", "1")
+        req.addOption("--socket-timeout", "12")
         applyNetworkOptions(req, userAgent, referer, headers, cookieFile)
         val out = YoutubeDL.getInstance().execute(req).out
         val start = out.indexOf('{')
         if (start < 0) error("yt-dlp returned no metadata")
         parse(JSONObject(out.substring(start)))
+    }
+
+    /**
+     * Lists the videos of a playlist without extracting each one (`--flat-playlist`), so even long playlists load quickly.
+     * Returns null when the link is not a playlist.
+     */
+    suspend fun probePlaylist(
+        url: String,
+        userAgent: String?,
+        referer: String?,
+        headers: String?,
+        cookieFile: File?,
+    ): PlaylistInfo? = withContext(Dispatchers.IO) {
+        init()
+        val req = YoutubeDLRequest(url)
+        req.addOption("-J")
+        req.addOption("--flat-playlist")
+        req.addOption("--yes-playlist")
+        req.addOption("--no-warnings")
+        req.addOption("--socket-timeout", "20")
+        applyNetworkOptions(req, userAgent, referer, headers, cookieFile)
+        val out = YoutubeDL.getInstance().execute(req).out
+        val start = out.indexOf('{')
+        if (start < 0) error("yt-dlp returned no playlist data")
+        val root = JSONObject(out.substring(start))
+        val arr = root.optJSONArray("entries") ?: return@withContext null
+
+        val entries = mutableListOf<PlaylistEntry>()
+        for (i in 0 until minOf(arr.length(), 1000)) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.str("id")
+            val title = o.str("title").ifBlank { "Video ${i + 1}" }
+            var link = o.str("url").ifBlank { o.str("webpage_url") }
+            if (!link.startsWith("http") && id.isNotBlank() && o.str("ie_key").startsWith("Youtube", ignoreCase = true)) {
+                link = "https://www.youtube.com/watch?v=$id"
+            }
+            if (!link.startsWith("http")) continue
+            entries += PlaylistEntry(
+                id = id,
+                title = title,
+                url = link,
+                durationSec = o.optLong("duration", 0),
+                available = !title.startsWith("["),
+            )
+        }
+        if (entries.isEmpty()) return@withContext null
+        PlaylistInfo(
+            title = root.str("title").ifBlank { "Playlist" },
+            uploader = root.str("uploader").ifBlank { root.str("channel") }.ifBlank { null },
+            entries = entries,
+        )
     }
 
     private fun JSONObject.str(key: String): String =
