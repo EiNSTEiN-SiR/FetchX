@@ -34,13 +34,13 @@ import org.fetchx.app.ui.AddState
 import org.fetchx.app.ui.AppViewModel
 
 @Composable
-private fun Label(text: String) {
+internal fun Label(text: String) {
     Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> ChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+internal fun <T> ChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -57,7 +57,7 @@ private fun <T> ChipRow(items: List<T>, selected: T, label: (T) -> String, onSel
 }
 
 @Composable
-private fun CheckRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun CheckRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable { onChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
@@ -164,18 +164,23 @@ fun YtOptionsPanel(vm: AppViewModel, st: AddState, probe: ProbeResult) {
             }
         }
 
-        Label("Extras")
-        Column {
-            CheckRow("Embed metadata and chapters", st.embedMetadata) { v -> vm.updateAdd { it.copy(embedMetadata = v) } }
-            CheckRow("Embed thumbnail", st.embedThumbnail) { v -> vm.updateAdd { it.copy(embedThumbnail = v) } }
-            CheckRow("Embed subtitles (English)", st.subtitles) { v -> vm.updateAdd { it.copy(subtitles = v) } }
-            CheckRow("Remove sponsor segments (SponsorBlock)", st.sponsorBlock) { v -> vm.updateAdd { it.copy(sponsorBlock = v) } }
-        }
+        ExtrasSection(vm, st)
     }
 }
 
 @Composable
-private fun AudioChips(vm: AppViewModel, st: AddState) {
+internal fun ExtrasSection(vm: AppViewModel, st: AddState) {
+    Label("Extras")
+    Column {
+        CheckRow("Embed metadata and chapters", st.embedMetadata) { v -> vm.updateAdd { it.copy(embedMetadata = v) } }
+        CheckRow("Embed thumbnail", st.embedThumbnail) { v -> vm.updateAdd { it.copy(embedThumbnail = v) } }
+        CheckRow("Embed subtitles (English)", st.subtitles) { v -> vm.updateAdd { it.copy(subtitles = v) } }
+        CheckRow("Remove sponsor segments (SponsorBlock)", st.sponsorBlock) { v -> vm.updateAdd { it.copy(sponsorBlock = v) } }
+    }
+}
+
+@Composable
+internal fun AudioChips(vm: AppViewModel, st: AddState) {
     Label("Audio format")
     ChipRow(AudioFormatPref.entries, st.audioFmt, { it.label }) { f -> vm.updateAdd { it.copy(audioFmt = f) } }
     if (st.audioFmt != AudioFormatPref.ORIGINAL) {

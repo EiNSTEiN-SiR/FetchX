@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +54,7 @@ private fun describe(st: AddState): String = when {
     st.kind == LinkKind.MAGNET -> "Magnet link • aria2c (BitTorrent)"
     st.kind == LinkKind.TORRENT_FILE -> "Torrent file • aria2c (BitTorrent)"
     st.kind == LinkKind.DIRECT_FILE -> "Direct file • aria2c"
+    st.playlistMode -> "Playlist • each video is queued separately • yt-dlp + FFmpeg"
     st.kind == LinkKind.HLS_OR_DASH -> "HLS/DASH stream • yt-dlp + FFmpeg"
     else -> "Video page • yt-dlp + FFmpeg"
 }
@@ -117,10 +119,24 @@ fun AddSheet(vm: AppViewModel, st: AddState) {
 
             if (st.engine == Engine.YTDLP && st.valid) {
                 HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                if (st.canPlaylist) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.setPlaylistMode(!st.playlistMode) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = st.playlistMode, onCheckedChange = { vm.setPlaylistMode(it) })
+                        Text("Playlist mode (download several videos)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 when {
-                    st.probing -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Extracting formats…", style = MaterialTheme.typography.bodyMedium)
+                    st.probing -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (st.quickTitle != null) {
+                            Text(st.quickTitle, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(if (st.playlistMode) "Loading playlist…" else "Loading formats…", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
 
                     st.probeError != null -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -130,6 +146,8 @@ fun AddSheet(vm: AppViewModel, st: AddState) {
                             OutlinedButton(onClick = { vm.setForceDirect(true) }) { Text("Download as direct file") }
                         }
                     }
+
+                    st.playlistMode && st.playlist != null -> PlaylistPanel(vm, st, st.playlist)
 
                     st.probe != null -> YtOptionsPanel(vm, st, st.probe)
                 }
