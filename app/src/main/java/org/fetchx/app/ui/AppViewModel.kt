@@ -31,6 +31,8 @@ import org.fetchx.app.engine.LinkDetector
 import org.fetchx.app.engine.MediaType
 import org.fetchx.app.engine.YtOptions
 import org.fetchx.app.engine.LinkKind
+import org.fetchx.app.engine.PageTitle
+import org.fetchx.app.engine.PlaylistInfo
 import org.fetchx.app.engine.ProbeResult
 
 data class AddState(
@@ -59,7 +61,17 @@ data class AddState(
     val embedThumbnail: Boolean = false,
     val subtitles: Boolean = false,
     val sponsorBlock: Boolean = false,
+    val playlistMode: Boolean = false,
+    val playlist: PlaylistInfo? = null,
+    /** URLs of the playlist entries that are ticked. */
+    val playlistSelected: Set<String> = emptySet(),
+    /** Resolution cap applied to every video in playlist mode; 0 means best available. */
+    val playlistHeight: Int = 0,
+    /** Title fetched in a fraction of a second, shown while formats are still loading. */
+    val quickTitle: String? = null,
 ) {
+    /** True when the link can plausibly be a playlist, so the toggle is worth showing. */
+    val canPlaylist: Boolean get() = engine == Engine.YTDLP && valid && kind == LinkKind.VIDEO_PAGE
     val engine: Engine get() = if (forceDirect) Engine.ARIA2 else LinkDetector.engineFor(kind)
     val valid: Boolean get() = kind != LinkKind.INVALID && link.isNotBlank()
 }
@@ -92,6 +104,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val cookiesLoaded: StateFlow<Boolean> = _cookiesLoaded.asStateFlow()
 
     private var probeJob: Job? = null
+    private var titleJob: Job? = null
+    private val probeCache = object : LinkedHashMap<String, ProbeResult>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ProbeResult>?) = size > 20
+    }
     private var lastClip: String? = null
 
     init {
@@ -121,11 +137,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _add.value = _add.value?.copy(
             input = raw, link = link, kind = kind, probe = null, probeError = null, probing = false,
             selected = 0, forceDirect = false,
+            playlistMode = LinkDetector.isPurePlaylist(link), playlist = null, playlistSelected = emptySet(),
+            quickTitle = null,
         )
+        titleJob?.cancel()
         if (kind == LinkKind.VIDEO_PAGE || kind == LinkKind.HLS_OR_DASH) {
             probeJob = viewModelScope.launch {
-                delay(700)
+                // Short debounce so typing does not trigger a probe per keystroke; a paste is instant.
+                delay(300)
                 probe()
+            }
+            if (kind == LinkKind.VIDEO_PAGE && !LinkDetector.isPurePlaylist(link)) {
+                titleJob = viewModelScope.launch {
+                    val ua = (_add.value?.userAgent).orEmpty().ifBlank { settings.value?.userAgent.orEmpty() }
+                    val t = PageTitle.quick(link, ua)
+                    val now = _add.value ?: return@launch
+                    if (now.link == link && now.probe == null && t != null) _add.value = now.copy(quickTitle = t)
+                }
             }
         }
     }
@@ -134,7 +162,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val st = _add.value ?: return
         if (st.engine != Engine.YTDLP) return
         probeJob?.cancel()
-        _add.value = st.copy(probing = true, probeError = null, probe = null)
+        _add.value = st.copy(probing = true, probeError = null, probe = null, playlist = null, playlistSelected = emptySet())
+        if (st.playlistMode) {
+            probePlaylist(st.link)
+            return
+        }
+        probeCache[st.link]?.let { cached ->
+            _add.value = st.copy(probing = false, probe = cached, selected = 0)
+            return
+        }
         probeJob = viewModelScope.launch {
             val cur = _add.value ?: return@launch
             val s = settings.value ?: AppSettings()
@@ -151,13 +187,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val now = _add.value ?: return@launch
             if (now.link != cur.link) return@launch
             _add.value = result.fold(
-                onSuccess = { now.copy(probing = false, probe = it, selected = 0) },
+                onSuccess = { probeCache[now.link] = it; now.copy(probing = false, probe = it, selected = 0) },
                 onFailure = {
                     val msg = it.message.orEmpty().lines().lastOrNull { l -> l.isNotBlank() }.orEmpty().take(200)
                     now.copy(probing = false, probeError = msg.ifBlank { "Could not extract formats" })
                 },
             )
         }
+    }
+
+    private fun probePlaylist(link: String) {
+        probeJob = viewModelScope.launch {
+            val cur = _add.value ?: return@launch
+            val s = settings.value ?: AppSettings()
+            val cookies = controller.cookieFile.takeIf { it.exists() && it.length() > 0 }
+            val result = runCatching {
+                controller.ytdlp.probePlaylist(
+                    url = playlistUrl(link),
+                    userAgent = cur.userAgent.ifBlank { s.userAgent },
+                    referer = cur.referer.ifBlank { s.referer },
+                    headers = cur.headers,
+                    cookieFile = cookies,
+                )
+            }
+            val now = _add.value ?: return@launch
+            if (now.link != cur.link || !now.playlistMode) return@launch
+            _add.value = result.fold(
+                onSuccess = { info ->
+                    if (info == null) {
+                        now.copy(probing = false, probeError = "No playlist found at this link")
+                    } else {
+                        now.copy(
+                            probing = false,
+                            playlist = info,
+                            playlistSelected = info.entries.filter { it.available }.map { it.url }.toSet(),
+                        )
+                    }
+                },
+                onFailure = {
+                    val msg = it.message.orEmpty().lines().lastOrNull { l -> l.isNotBlank() }.orEmpty().take(200)
+                    now.copy(probing = false, probeError = msg.ifBlank { "Could not load the playlist" })
+                },
+            )
+        }
+    }
+
+    /** A watch link that carries `list=` is turned into the playlist page, so yt-dlp lists all videos, not one. */
+    private fun playlistUrl(link: String): String {
+        val uri = runCatching { Uri.parse(link) }.getOrNull() ?: return link
+        val host = uri.host?.lowercase().orEmpty()
+        val list = if (uri.isOpaque) null else uri.getQueryParameter("list")
+        return if ((host == "youtube.com" || host.endsWith(".youtube.com")) && !list.isNullOrBlank()) {
+            "https://www.youtube.com/playlist?list=$list"
+        } else link
+    }
+
+    fun setPlaylistMode(on: Boolean) {
+        val st = _add.value ?: return
+        _add.value = st.copy(playlistMode = on, probe = null, playlist = null, playlistSelected = emptySet(), probeError = null)
+        probe()
+    }
+
+    fun togglePlaylistItem(url: String) {
+        val st = _add.value ?: return
+        val next = if (url in st.playlistSelected) st.playlistSelected - url else st.playlistSelected + url
+        _add.value = st.copy(playlistSelected = next)
+    }
+
+    fun selectAllPlaylist(all: Boolean) {
+        val st = _add.value ?: return
+        val entries = st.playlist?.entries ?: return
+        _add.value = st.copy(playlistSelected = if (all) entries.filter { it.available }.map { it.url }.toSet() else emptySet())
     }
 
     fun selectQuality(i: Int) { _add.value = _add.value?.copy(selected = i) }
@@ -180,6 +280,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             subtitles = st.subtitles,
             sponsorBlock = st.sponsorBlock,
         )
+        if (st.playlistMode) {
+            return extras.copy(
+                selector = FormatSelector.build(st.type, st.playlistHeight, st.codec),
+                type = st.type,
+                container = if (st.type == MediaType.AUDIO_ONLY) null else st.container.value,
+                audioFormat = st.audioFmt.value,
+                audioQuality = st.audioQuality,
+            )
+        }
         val p = st.probe ?: return extras
         if (st.custom) {
             val v = st.videoId
@@ -212,6 +321,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun submit() {
         val st = _add.value ?: return
         if (!st.valid || st.probing) return
+        if (st.playlistMode) {
+            submitPlaylist(st)
+            return
+        }
         val opts = if (st.engine == Engine.YTDLP) buildOptions(st) else null
         if (st.engine == Engine.YTDLP && opts == null) {
             messages.tryEmit("Pick at least one video or audio stream")
@@ -232,6 +345,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ytOptions = opts,
             )
             messages.tryEmit("Added to queue")
+        }
+        dismissAdd()
+    }
+
+    private fun submitPlaylist(st: AddState) {
+        val info = st.playlist
+        val chosen = info?.entries?.filter { it.url in st.playlistSelected }.orEmpty()
+        if (info == null || chosen.isEmpty()) {
+            messages.tryEmit("Tick at least one video")
+            return
+        }
+        val opts = buildOptions(st)
+        viewModelScope.launch {
+            chosen.forEach { e ->
+                controller.enqueue(
+                    url = e.url,
+                    engine = Engine.YTDLP,
+                    title = e.title,
+                    formatSelector = null,
+                    audioOnly = false,
+                    threads = st.threads,
+                    destTreeUri = st.destTreeUri,
+                    userAgent = st.userAgent,
+                    referer = st.referer,
+                    headers = st.headers,
+                    ytOptions = opts,
+                )
+            }
+            messages.tryEmit("Added ${chosen.size} videos to queue")
         }
         dismissAdd()
     }
